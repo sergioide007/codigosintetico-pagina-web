@@ -27,6 +27,15 @@ let infoShareCache    = {};
 let infoActiveFilter  = 'all';
 let infoVisibleItems  = [...INFOGRAFIAS.keys()]; // índices visibles tras el filtro
 
+const INFO_ZOOM_MIN   = 1;
+const INFO_ZOOM_MAX   = 4;
+const INFO_ZOOM_STEP  = 0.5;
+const INFO_ZOOM_CLICK = 2.25;
+
+let infoZoomScale = 1;
+let infoZoomX     = 0;
+let infoZoomY     = 0;
+
 /* ── Íconos SVG inline ── */
 const SVG_SHARE = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>`;
 const SVG_EYE   = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`;
@@ -162,6 +171,7 @@ function infoOpenLightbox(index) {
   lb.dataset.index = String(index);
   lb.classList.add('open');
   document.body.style.overflow = 'hidden';
+  infoResetZoom(false);
   infoUpdateDots(index);
   setTimeout(() => document.getElementById('info-lightbox-close')?.focus(), 50);
 }
@@ -169,6 +179,7 @@ function infoOpenLightbox(index) {
 function infoCloseLightbox() {
   document.getElementById('info-lightbox')?.classList.remove('open');
   document.body.style.overflow = '';
+  infoResetZoom(false);
 }
 
 function infoLightboxStep(delta) {
@@ -178,13 +189,231 @@ function infoLightboxStep(delta) {
   infoOpenLightbox(next);
 }
 
+/* ── Zoom y paneo en el lightbox ── */
+function infoClampZoomOffset(x, y, scale) {
+  const wrap = document.getElementById('info-lightbox-imgwrap');
+  const img  = document.getElementById('info-lightbox-img');
+  if (!wrap || !img) return { x: 0, y: 0 };
+  const rect = wrap.getBoundingClientRect();
+  const maxX = Math.max(0, (img.offsetWidth  * scale - rect.width)  / 2);
+  const maxY = Math.max(0, (img.offsetHeight * scale - rect.height) / 2);
+  return {
+    x: Math.max(-maxX, Math.min(maxX, x)),
+    y: Math.max(-maxY, Math.min(maxY, y)),
+  };
+}
+
+function infoApplyZoom(animate = true) {
+  const wrap   = document.getElementById('info-lightbox-imgwrap');
+  const img    = document.getElementById('info-lightbox-img');
+  const reset  = document.getElementById('info-zoom-reset');
+  const btnIn  = document.getElementById('info-zoom-in');
+  const btnOut = document.getElementById('info-zoom-out');
+  if (!wrap || !img) return;
+
+  wrap.classList.toggle('no-zoom-anim', !animate);
+
+  if (infoZoomScale <= INFO_ZOOM_MIN + 0.001) {
+    infoZoomScale = INFO_ZOOM_MIN;
+    infoZoomX = 0;
+    infoZoomY = 0;
+    img.style.transform = '';
+    wrap.classList.remove('is-zoomed', 'is-dragging');
+  } else {
+    const clamped = infoClampZoomOffset(infoZoomX, infoZoomY, infoZoomScale);
+    infoZoomX = clamped.x;
+    infoZoomY = clamped.y;
+    img.style.transform = `translate(${infoZoomX.toFixed(2)}px, ${infoZoomY.toFixed(2)}px) scale(${infoZoomScale.toFixed(4)})`;
+    wrap.classList.add('is-zoomed');
+  }
+
+  if (reset) {
+    reset.textContent = `${Math.round(infoZoomScale * 100)}%`;
+    reset.classList.toggle('active', infoZoomScale > INFO_ZOOM_MIN + 0.001);
+  }
+  if (btnOut) btnOut.disabled = infoZoomScale <= INFO_ZOOM_MIN + 0.001;
+  if (btnIn)  btnIn.disabled  = infoZoomScale >= INFO_ZOOM_MAX - 0.001;
+}
+
+function infoResetZoom(animate = true) {
+  infoZoomScale = INFO_ZOOM_MIN;
+  infoZoomX = 0;
+  infoZoomY = 0;
+  infoApplyZoom(animate);
+}
+
+function infoZoomTo(targetScale, clientX = null, clientY = null, animate = true) {
+  const wrap = document.getElementById('info-lightbox-imgwrap');
+  const img  = document.getElementById('info-lightbox-img');
+  if (!wrap || !img || !img.complete || img.naturalWidth === 0) return;
+
+  const nextScale = Math.max(INFO_ZOOM_MIN, Math.min(INFO_ZOOM_MAX, targetScale));
+  if (nextScale <= INFO_ZOOM_MIN + 0.001) {
+    infoResetZoom(animate);
+    return;
+  }
+
+  const ratio = nextScale / infoZoomScale;
+  if (clientX !== null && clientY !== null) {
+    const rect = wrap.getBoundingClientRect();
+    const dx = clientX - (rect.left + rect.width  / 2);
+    const dy = clientY - (rect.top  + rect.height / 2);
+    infoZoomX = dx - (dx - infoZoomX) * ratio;
+    infoZoomY = dy - (dy - infoZoomY) * ratio;
+  } else {
+    infoZoomX *= ratio;
+    infoZoomY *= ratio;
+  }
+
+  infoZoomScale = nextScale;
+  infoApplyZoom(animate);
+}
+
+function initLightboxZoom() {
+  const wrap    = document.getElementById('info-lightbox-imgwrap');
+  const img     = document.getElementById('info-lightbox-img');
+  const toolbar = wrap?.querySelector('.info-lightbox-zoom');
+  if (!wrap || !img) return;
+
+  toolbar?.addEventListener('pointerdown', (e) => e.stopPropagation());
+  document.getElementById('info-zoom-in')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    infoZoomTo(infoZoomScale + INFO_ZOOM_STEP, null, null, true);
+  });
+  document.getElementById('info-zoom-out')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    infoZoomTo(infoZoomScale - INFO_ZOOM_STEP, null, null, true);
+  });
+  document.getElementById('info-zoom-reset')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    infoResetZoom(true);
+  });
+
+  // Zoom con rueda del ratón / trackpad centrado en el puntero
+  wrap.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const factor = Math.max(0.75, Math.min(1.35, Math.exp(-e.deltaY * 0.0022)));
+    infoZoomTo(infoZoomScale * factor, e.clientX, e.clientY, false);
+  }, { passive: false });
+
+  // Paneo con arrastre, clic para alternar zoom y pinch táctil
+  const pointers = new Map();
+  let dragState  = null;
+  let pinchState = null;
+
+  const getPinchMetrics = () => {
+    const pts = [...pointers.values()];
+    const dx  = pts[1].x - pts[0].x;
+    const dy  = pts[1].y - pts[0].y;
+    return {
+      dist: Math.hypot(dx, dy),
+      midX: (pts[0].x + pts[1].x) / 2,
+      midY: (pts[0].y + pts[1].y) / 2,
+    };
+  };
+
+  wrap.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.info-lightbox-zoom')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointers.size === 1) {
+      dragState = {
+        id: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startTx: infoZoomX,
+        startTy: infoZoomY,
+        moved: false,
+        targetIsImg: e.target === img,
+      };
+    } else if (pointers.size === 2) {
+      dragState = null;
+      wrap.classList.remove('is-dragging');
+      const m = getPinchMetrics();
+      pinchState = { dist: m.dist, scale: infoZoomScale, midX: m.midX, midY: m.midY };
+    }
+  });
+
+  wrap.addEventListener('pointermove', (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointers.size === 2 && pinchState) {
+      const m = getPinchMetrics();
+      if (pinchState.dist > 0) {
+        const nextScale = pinchState.scale * (m.dist / pinchState.dist);
+        infoZoomTo(nextScale, m.midX, m.midY, false);
+        infoZoomX += m.midX - pinchState.midX;
+        infoZoomY += m.midY - pinchState.midY;
+        infoApplyZoom(false);
+        pinchState.midX = m.midX;
+        pinchState.midY = m.midY;
+        pinchState.dist = m.dist;
+        pinchState.scale = infoZoomScale;
+      }
+      return;
+    }
+
+    if (pointers.size === 1 && dragState && dragState.id === e.pointerId) {
+      const dx = e.clientX - dragState.startX;
+      const dy = e.clientY - dragState.startY;
+      if (!dragState.moved && Math.hypot(dx, dy) > 4) {
+        dragState.moved = true;
+        if (infoZoomScale > INFO_ZOOM_MIN + 0.001) {
+          wrap.classList.add('is-dragging');
+          wrap.setPointerCapture?.(e.pointerId);
+        }
+      }
+      if (dragState.moved && infoZoomScale > INFO_ZOOM_MIN + 0.001) {
+        infoZoomX = dragState.startTx + dx;
+        infoZoomY = dragState.startTy + dy;
+        infoApplyZoom(false);
+      }
+    }
+  });
+
+  const endPointer = (e) => {
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) pinchState = null;
+
+    if (dragState && dragState.id === e.pointerId) {
+      const { moved, targetIsImg } = dragState;
+      dragState = null;
+      wrap.classList.remove('is-dragging');
+      if (wrap.hasPointerCapture?.(e.pointerId)) {
+        wrap.releasePointerCapture(e.pointerId);
+      }
+      if (e.type === 'pointerup' && !moved && targetIsImg) {
+        if (infoZoomScale <= INFO_ZOOM_MIN + 0.001) {
+          infoZoomTo(INFO_ZOOM_CLICK, e.clientX, e.clientY, true);
+        } else {
+          infoResetZoom(true);
+        }
+      }
+    }
+  };
+
+  wrap.addEventListener('pointerup', endPointer);
+  wrap.addEventListener('pointercancel', endPointer);
+
+  window.addEventListener('resize', () => {
+    if (infoZoomScale > INFO_ZOOM_MIN + 0.001) infoApplyZoom(false);
+  });
+}
+
 /* ── Swipe táctil en el lightbox ── */
 function initLightboxSwipe() {
   const inner = document.querySelector('.info-lightbox-inner');
   if (!inner) return;
   let startX = 0;
-  inner.addEventListener('touchstart', (e) => { startX = e.touches[0].clientX; }, { passive: true });
+  let ignoreSwipe = false;
+  inner.addEventListener('touchstart', (e) => {
+    ignoreSwipe = infoZoomScale > INFO_ZOOM_MIN + 0.001 || e.touches.length > 1 || Boolean(e.target.closest('.info-lightbox-zoom'));
+    startX = e.touches[0].clientX;
+  }, { passive: true });
   inner.addEventListener('touchend',   (e) => {
+    if (ignoreSwipe || infoZoomScale > INFO_ZOOM_MIN + 0.001) return;
     const dx = e.changedTouches[0].clientX - startX;
     if (Math.abs(dx) > 50) infoLightboxStep(dx < 0 ? 1 : -1);
   }, { passive: true });
@@ -287,6 +516,7 @@ function initInfografias() {
 
   renderInfografiasCards();
   initInfoFilters();
+  initLightboxZoom();
   initLightboxSwipe();
 
   // Eventos del grid (delegación)
@@ -318,6 +548,9 @@ function initInfografias() {
     if (e.key === 'Escape')     infoCloseLightbox();
     if (e.key === 'ArrowRight') infoLightboxStep(1);
     if (e.key === 'ArrowLeft')  infoLightboxStep(-1);
+    if (e.key === '+' || e.key === '=') { e.preventDefault(); infoZoomTo(infoZoomScale + INFO_ZOOM_STEP); }
+    if (e.key === '-' || e.key === '_') { e.preventDefault(); infoZoomTo(infoZoomScale - INFO_ZOOM_STEP); }
+    if (e.key === '0') { e.preventDefault(); infoResetZoom(true); }
   });
 
   // Deep-link: #infografia-slug
